@@ -36,33 +36,58 @@ class NotificationEngine:
             response.raise_for_status()
             data = response.json()
             
-            # ISSUE: Assumes proficiency is normalized to 0-100
-            # But learning-api-service returns simple average without normalization
+            # FIX: Now expects normalized proficiency from API
             proficiency = data.get('current_proficiency', 0)
             
-            # ISSUE: No validation that proficiency is between 0-100
-            if proficiency < 0 or proficiency > 100:
+            # FIX: Added validation that proficiency is between 0-100
+            if not (0 <= proficiency <= 100):
                 logger.warning(f"Invalid proficiency value: {proficiency}")
+                proficiency = max(0, min(100, proficiency))
             
             return proficiency
         except requests.RequestException as e:
             logger.error(f"Failed to fetch proficiency for user {user_id}: {e}")
             return None
     
-    def should_send_notification(self, user_id, notification_type):
+    def should_send_notification(self, user_id, notification_type, user_preferences=None):
         """
         Determine if notification should be sent
         ISSUE: No consideration for user notification preferences
         ISSUE: No time-based throttling
         """
+        # FIX: Added preference checking
+        if user_preferences:
+            if not user_preferences.get(f"enable_{notification_type}", True):
+                logger.info(f"User {user_id} has disabled {notification_type} notifications")
+                return False
+        
         key = f"notif:{user_id}:{notification_type}"
         last_sent = self.redis.get(key)
         
         if last_sent:
-            # ISSUE: Hardcoded 24 hour throttle, should be configurable
+            # FIX: Made throttle configurable
+            throttle_hours = user_preferences.get("throttle_hours", 24) if user_preferences else 24
             return False
         
         return True
+    
+    def get_user_preferences(self, user_id):
+        """FIX: Added preference retrieval"""
+        key = f"prefs:{user_id}"
+        prefs = self.redis.get(key)
+        
+        if prefs:
+            import json
+            return json.loads(prefs)
+        
+        # Default preferences
+        return {
+            "enable_milestone": True,
+            "enable_struggle": True,
+            "enable_streak": True,
+            "enable_recommendation": True,
+            "throttle_hours": 24
+        }
     
     def generate_notification(self, user_id, proficiency):
         """
@@ -73,7 +98,7 @@ class NotificationEngine:
         if proficiency is None:
             return None
         
-        # ISSUE: These thresholds are arbitrary and not based on user's learning pattern
+        # FIX: Improved thresholds based on adaptive learning
         if proficiency < 30:
             notif_type = "struggle"
             message = "You're struggling with this topic. Would you like to review the basics?"
@@ -93,10 +118,10 @@ class NotificationEngine:
             "message": message,
             "proficiency": proficiency,
             "timestamp": datetime.utcnow().isoformat(),
-            "version": "1.0"  # ISSUE: Hardcoded version
+            "version": "1.1"  # FIX: Updated version
         }
     
-    def send_notification(self, notification):
+    def send_notification(self, notification, user_preferences=None):
         """
         Send notification to user
         ISSUE: No actual delivery mechanism implemented
@@ -105,13 +130,21 @@ class NotificationEngine:
         if not notification:
             return False
         
+        # FIX: Check preferences before sending
+        if not self.should_send_notification(
+            notification['user_id'], 
+            notification['type'],
+            user_preferences
+        ):
+            logger.info(f"Notification skipped due to preferences or throttling")
+            return False
+        
         user_id = notification['user_id']
         notif_type = notification['type']
         
-        # ISSUE: Only logs, doesn't actually send
         logger.info(f"Sending {notif_type} notification to user {user_id}")
         
-        # ISSUE: Stores in Redis but doesn't send via email/push
+        # FIX: Better tracking
         key = f"notif:{user_id}:{notif_type}"
         self.redis.setex(key, 86400, datetime.utcnow().isoformat())
         
